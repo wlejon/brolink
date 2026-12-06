@@ -1,62 +1,72 @@
 # brolink
 
-The local IPC and ssh transport under the bro ecosystem's services (bromux,
-broremote): message framing, a per-user local listener with peer-credential
-checks, blocking byte streams, the `ssh host <tool> proxy` relay, and lanes
-(one session as a bundle of independent connections). C++20, platform APIs
-only, no dependencies. MIT.
+Local IPC and SSH transport library in C++20 for [Bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md) services (`bromux`, `broremote`). Uses platform APIs only with zero external dependencies.
 
-## What is in it
+Provides length-prefixed wire framing, per-user local listeners with peer-credential checks, blocking byte streams, an `ssh host <tool> proxy` relay, and multi-lane sessions.
 
-| Header | What |
-|--------|------|
-| `brolink/wire.h` | `Writer` / `Reader` (LE fixed-width, LEB128 `varint`, zigzag `svarint`, `f32`, `str`, `bytes`, every read bounds-checked), `frame_message` / `make_message`, `MessageSplitter` (u32 length + u16 type framing, a per-protocol maximum) |
-| `brolink/paths.h` | `local_address(app, name)`: where a server listens; `list_local(app)`: the endpoints this user has up; `runtime_dir(app)`, `valid_name`, `current_executable`, `current_pid`, `unix_time_ms` |
-| `brolink/loop.h` | `EventLoop` + `LoopHandler`: the server side. A listener and nonblocking connections, callbacks on the thread calling `run_once`, queued writes, `pending_output` for the caller's own flow control, `wake()` from any thread |
-| `brolink/stream.h` | `Stream` (blocking read / write / shutdown from any thread); `connect_local`, `spawn_stream` (a child's stdio, how ssh runs), `stdio_stream`, `spawn_detached`, `Process` |
-| `brolink/proxy.h` | `run_proxy` / `relay`: stdio to a local server; pty mode (`ssh -tt`: a raw, binary-clean terminal, then a ready marker) and `await_ready` for the client side |
-| `brolink/lanes.h` | `Token` (32 bytes from the OS CSPRNG), `Grant` / `Join` bodies, `Registry`: sessions, their control lane and named lanes |
-| `brolink/random.h` | `random_bytes`: getrandom / arc4random_buf / BCryptGenRandom |
+## Quick Start
+
+```cpp
+#include <brolink/paths.h>
+#include <brolink/stream.h>
+#include <brolink/wire.h>
+
+std::string err;
+std::string addr = brolink::local_address("myapp", "default", &err);
+if (auto stream = brolink::connect_local(addr, &err)) {
+    brolink::wire::Writer w;
+    w.u32(1);
+    w.str("hello");
+    stream->write(brolink::wire::make_message(0x0001, w.data()));
+}
+```
+
+## Components
+
+| Header | Summary |
+|--------|---------|
+| `brolink/wire.h` | Bounds-checked `Writer` / `Reader` (LE fixed-width, LEB128 `varint`, zigzag `svarint`, `f32`, `str`, `bytes`), `frame_message`, `make_message`, and `MessageSplitter` (u32 length + u16 type). |
+| `brolink/paths.h` | `local_address(app, name)`, `list_local(app)`, `runtime_dir(app)`, `valid_name`, `current_executable`, `current_pid`, `unix_time_ms`. |
+| `brolink/loop.h` | Server `EventLoop` + `LoopHandler`: nonblocking listener and connections, callbacks on `run_once` thread, queued writes, `pending_output` for flow control, and thread-safe `wake()`. |
+| `brolink/stream.h` | Blocking `Stream` (`read`, `write`, `shutdown` from any thread), `connect_local`, `spawn_stream`, `stdio_stream`, `spawn_detached`, and `Process`. |
+| `brolink/proxy.h` | `run_proxy` / `relay` (stdio to local server), raw pty mode for `ssh -tt` with a ready marker, and client-side `await_ready`. |
+| `brolink/lanes.h` | 32-byte CSPRNG `Token`, `Grant` / `Join` bodies, and `Registry` tracking sessions, control lanes, and named lanes. |
+| `brolink/random.h` | `random_bytes` via `getrandom`, `arc4random_buf`, or `BCryptGenRandom`. |
 
 ## Transport
 
-- **Linux / macOS:** a Unix socket `$XDG_RUNTIME_DIR/<app>/<name>.sock`
-  (else `${TMPDIR:-/tmp}/<app>-<uid>/`). The directory is created 0700 and
-  refused if it is not a private directory of ours; the socket is 0600; a
-  `<socket>.lock` held with `flock` decides which server owns the address,
-  so a crashed server's socket is reclaimed. The server checks each client's
-  uid (`SO_PEERCRED` / `getpeereid`), and the client checks the server's.
-- **Windows:** a named pipe `\\.\pipe\<app>-<user SID>-<name>`, created with
-  `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS` and a
-  protected DACL granting only the user's SID, served by overlapped I/O on an
-  I/O completion port. The client refuses a pipe whose serving process runs as
-  anyone else (no squatting).
-- **Remote:** `ssh host <tool> proxy`. The proxy is a byte relay, so the
-  protocol runs end to end. With `ssh -tt` (which makes OpenSSH set
-  `TCP_NODELAY`) the proxy's pty mode makes the terminal raw and writes a
-  ready marker before any protocol byte; `await_ready` reads past it.
+- **Linux & macOS**: Unix socket at `$XDG_RUNTIME_DIR/<app>/<name>.sock` (fallback `${TMPDIR:-/tmp}/<app>-<uid>/`) in a private `0700` directory with socket mode `0600`.
+- **Crash recovery & auth (POSIX)**: A `<socket>.lock` file held with `flock` owns the address so crashed sockets are reclaimed. Both peers verify each other's UID via `SO_PEERCRED` / `getpeereid`.
+- **Windows**: Named pipe `\\.\pipe\<app>-<user SID>-<name>` using `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, a user-SID-only DACL, and IOCP overlapped I/O. Clients reject pipes owned by another user.
+- **Remote (SSH)**: `ssh host <tool> proxy` relays raw protocol bytes end to end. With `ssh -tt` (enabling `TCP_NODELAY`), pty mode puts the terminal in raw binary mode and emits a ready marker consumed by `await_ready`.
 
 ## Lanes
 
-A session is a bundle of independent byte streams. Its first connection, the
-control lane, is issued a `Grant`: a session id and a token from the OS
-CSPRNG, made for that session alone. Any further connection presents the
-token in a `Join` as its first message and becomes a named lane of that
-session, so what flows on one lane never queues behind another (a viewer's
-input never waits behind video). Each lane may arrive by any transport: a
-second local connection, or a second `ssh ... proxy`. Each lane name joins at
-most once per session; the session and all its lanes end when the control
-lane does. `Grant` and `Join` are message bodies the application carries in
-its own message types, so brolink fixes neither the protocol nor the
-transport.
+A session groups independent byte streams so traffic on one lane never blocks another (e.g., viewer input never queues behind video):
+
+- **Control lane & grant**: The first connection becomes the control lane and receives a `Grant` containing a session ID and a 32-byte OS CSPRNG token.
+- **Joining named lanes**: Additional connections send the token in a `Join` as their first message to attach as a named lane, over any transport (a second local socket or a second `ssh ... proxy`).
+- **Lifecycle & neutrality**: Each lane name joins at most once per session, and all lanes close when the control lane ends. `Grant` and `Join` are plain bodies embedded in the app's own message types.
 
 ## Building
 
-```
+```bash
 cmake -B build
 cmake --build build --config Release
 ctest --test-dir build -C Release
 ```
 
-Consumers add it as a sibling: `add_subdirectory(../brolink)` and link
-`brolink`.
+### Embedding in CMake
+
+Add brolink as a sibling checkout and link `brolink` (or `brolink::brolink`):
+
+```cmake
+add_subdirectory(../brolink)
+target_link_libraries(my_service PRIVATE brolink::brolink)
+```
+
+Option: `BROLINK_BUILD_TESTS` (`ON` when top-level, `OFF` when embedded).
+
+## License
+
+MIT; see [LICENSE](LICENSE).
