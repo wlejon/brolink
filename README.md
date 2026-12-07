@@ -1,6 +1,6 @@
 # brolink
 
-Local IPC and SSH transport library in C++20 for [Bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md) services (`bromux`, `broremote`). Uses platform APIs only with zero external dependencies.
+Local IPC and SSH transport library in C++20 for [Bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md) services (`bromux`, `broremote`, and `bro`'s `bro-ctl` / `src/platform/control_socket.cpp`). Uses platform APIs only with zero external dependencies.
 
 Provides length-prefixed wire framing, per-user local listeners with peer-credential checks, blocking byte streams, an `ssh host <tool> proxy` relay, and multi-lane sessions.
 
@@ -27,6 +27,7 @@ if (auto stream = brolink::connect_local(addr, &err)) {
 |--------|---------|
 | `brolink/wire.h` | Bounds-checked `Writer` / `Reader` (LE fixed-width, LEB128 `varint`, zigzag `svarint`, `f32`, `str`, `bytes`), `frame_message`, `make_message`, and `MessageSplitter` (u32 length + u16 type). |
 | `brolink/paths.h` | `local_address(app, name)`, `list_local(app)`, `runtime_dir(app)`, `valid_name`, `current_executable`, `current_pid`, `unix_time_ms`. |
+| `brolink/peer.h` | Peer process inspection (`ProcessOrigin`, `describe_process`, `current_user`), reporting peer PID, login user, and SSH session origin (`SSH_CONNECTION` on Linux) for audit/sender identification. |
 | `brolink/loop.h` | Server `EventLoop` + `LoopHandler`: nonblocking listener and connections, callbacks on `run_once` thread, queued writes, `pending_output` for flow control, and thread-safe `wake()`. |
 | `brolink/stream.h` | Blocking `Stream` (`read`, `write`, `shutdown` from any thread), `connect_local`, `spawn_stream`, `stdio_stream`, `spawn_detached`, and `Process`. |
 | `brolink/proxy.h` | `run_proxy` / `relay` (stdio to local server), raw pty mode for `ssh -tt` with a ready marker, and client-side `await_ready`. |
@@ -65,7 +66,7 @@ add_subdirectory(../brolink)
 target_link_libraries(my_service PRIVATE brolink::brolink)
 ```
 
-Option: `BROLINK_BUILD_TESTS` (`ON` when top-level, `OFF` when embedded).
+Option: `BROLINK_BUILD_TESTS` (default `ON`, but tests are only configured and registered when `brolink` is the top-level CMake project).
 
 ## License
 
