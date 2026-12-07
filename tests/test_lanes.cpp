@@ -3,6 +3,7 @@
 #include "brolink/random.h"
 #include "check.h"
 
+#include <algorithm>
 #include <set>
 
 using namespace brolink;
