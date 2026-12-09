@@ -1,5 +1,7 @@
 # brolink
 
+[![CI](https://github.com/wlejon/brolink/actions/workflows/ci.yml/badge.svg)](https://github.com/wlejon/brolink/actions/workflows/ci.yml)
+
 Local IPC and SSH transport library in C++20 for [Bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md) services (`bromux`, `broremote`, and `bro`'s `bro-ctl` / `src/platform/control_socket.cpp`). Uses platform APIs only with zero external dependencies.
 
 Provides length-prefixed wire framing, per-user local listeners with peer-credential checks, blocking byte streams, an `ssh host <tool> proxy` relay, and multi-lane sessions.
@@ -52,17 +54,23 @@ A session groups independent byte streams so traffic on one lane never blocks an
 ## Building
 
 ```bash
+# Linux / macOS (Ninja)
+cmake -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release
+ctest --test-dir build-release --output-on-failure
+
+# Windows (MSVC / Visual Studio 2022)
 cmake -B build
 cmake --build build --config Release
-ctest --test-dir build -C Release
+ctest --test-dir build -C Release --output-on-failure
 ```
 
 ### Embedding in CMake
 
-Add brolink as a sibling checkout and link `brolink` (or `brolink::brolink`):
+Add brolink as a sibling checkout (or use `bro_dependency(brolink ...)` in Bro projects) and link `brolink` (or `brolink::brolink`):
 
 ```cmake
-add_subdirectory(../brolink)
+add_subdirectory(../brolink brolink)
 target_link_libraries(my_service PRIVATE brolink::brolink)
 ```
 
