@@ -211,22 +211,32 @@ public:
         return size_t(n);
     }
     std::vector<std::string> strings() {
-        std::vector<std::string> v(count());
-        for (std::string& s : v) {
-            s = str();
-            if (!ok_) break;
+        const size_t n = count();
+        std::vector<std::string> v;
+        v.reserve(std::min<size_t>(n, 1024));
+        for (size_t i = 0; i < n; ++i) {
+            std::string s = str();
+            if (!ok_) {
+                v.clear();
+                return v;
+            }
+            v.push_back(std::move(s));
         }
-        if (!ok_) v.clear();
         return v;
     }
     std::vector<std::pair<std::string, std::string>> pairs() {
-        std::vector<std::pair<std::string, std::string>> v(count(2));
-        for (auto& [k, val] : v) {
-            k = str();
-            val = str();
-            if (!ok_) break;
+        const size_t n = count(2);
+        std::vector<std::pair<std::string, std::string>> v;
+        v.reserve(std::min<size_t>(n, 1024));
+        for (size_t i = 0; i < n; ++i) {
+            std::string k = str();
+            std::string val = str();
+            if (!ok_) {
+                v.clear();
+                return v;
+            }
+            v.emplace_back(std::move(k), std::move(val));
         }
-        if (!ok_) v.clear();
         return v;
     }
 

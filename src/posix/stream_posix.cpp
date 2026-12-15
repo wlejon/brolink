@@ -85,12 +85,18 @@ std::unique_ptr<Stream> connect_local(const std::string& address, std::string* e
         return nullptr;
     }
     std::memcpy(sa.sun_path, address.c_str(), address.size() + 1);
+#if defined(__linux__)
+    int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
     int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+#endif
     if (fd < 0) {
         if (err) *err = "socket: " + posix::errno_text(errno);
         return nullptr;
     }
+#if !defined(__linux__)
     posix::set_cloexec(fd);
+#endif
     posix::no_sigpipe(fd);
     int r;
     do {

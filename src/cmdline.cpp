@@ -34,6 +34,7 @@ std::string windows_command_line(const std::vector<std::string>& argv) {
     // argv[0] is parsed differently by the CRT: quotes delimit, backslashes are
     // never escapes (and file names cannot contain quotes).
     const std::string& command = argv[0];
+    if (command.find('"') != std::string::npos || command.find('\0') != std::string::npos) return {};
     std::string line;
     if (command.empty() || command.find_first_of(" \t") != std::string::npos) {
         line += '"';

@@ -1,8 +1,14 @@
 #include "brolink/wire.h"
 
+#include <limits>
+#include <stdexcept>
+
 namespace brolink::wire {
 
 void frame_message(std::string& out, uint16_t type, std::string_view payload) {
+    if (payload.size() > std::numeric_limits<uint32_t>::max() - 2u) {
+        throw std::length_error("brolink::wire::frame_message payload exceeds 4 GiB");
+    }
     const uint32_t len = uint32_t(2 + payload.size());
     char hdr[kHeaderBytes];
     for (int i = 0; i < 4; ++i) hdr[i] = char(len >> (8 * i));

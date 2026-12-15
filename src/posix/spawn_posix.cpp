@@ -2,6 +2,8 @@
 #include "brolink/stream.h"
 #include "posix_util.h"
 
+#include <fcntl.h>
+#include <poll.h>
 #include <spawn.h>
 #include <sys/wait.h>
 
@@ -18,10 +20,14 @@ namespace brolink {
 namespace {
 
 bool make_pipe(int fds[2]) {
+#if defined(__linux__)
+    return ::pipe2(fds, O_CLOEXEC) == 0;
+#else
     if (::pipe(fds) != 0) return false;
     posix::set_cloexec(fds[0]);
     posix::set_cloexec(fds[1]);
     return true;
+#endif
 }
 
 // posix_spawnp argv with fds 0/1/2 as given (-1: inherit). Returns the pid or -1.
@@ -88,6 +94,7 @@ bool wait_pid(pid_t pid, std::chrono::milliseconds timeout, int* code) {
 class ChildStream final : public Stream {
 public:
     ChildStream(pid_t pid, int in_w, int out_r, int err_r) : pid_(pid), in_w_(in_w), out_r_(out_r), err_r_(err_r) {
+        if (in_w_ >= 0) posix::set_nonblocking(in_w_);
         err_thread_ = std::thread([this] {
             char buf[4096];
             for (;;) {
@@ -124,15 +131,28 @@ public:
         }
     }
     bool write(std::string_view data) override {
-        std::lock_guard<std::mutex> lk(wmu_);
         while (!data.empty()) {
-            if (in_w_ < 0) return false;
-            ssize_t r = posix::write_pipe(in_w_, data.data(), data.size());
-            if (r < 0) {
-                if (errno == EINTR) continue;
-                return false;
+            if (stopped_.load(std::memory_order_acquire)) return false;
+            int fd = -1;
+            {
+                std::lock_guard<std::mutex> lk(wmu_);
+                if (in_w_ < 0 || stopped_.load(std::memory_order_acquire)) return false;
+                ssize_t r = posix::write_pipe(in_w_, data.data(), data.size());
+                if (r > 0) {
+                    data.remove_prefix(size_t(r));
+                    continue;
+                }
+                if (r < 0 && errno == EINTR) continue;
+                if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                    fd = in_w_;
+                } else {
+                    return false;
+                }
             }
-            data.remove_prefix(size_t(r));
+            pollfd pfd{fd, POLLOUT, 0};
+            int pr = ::poll(&pfd, 1, 50);
+            if (pr < 0 && errno != EINTR) return false;
+            if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) return false;
         }
         return true;
     }

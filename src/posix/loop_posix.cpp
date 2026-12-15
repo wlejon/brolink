@@ -84,6 +84,12 @@ class PosixLoop final : public EventLoop {
 public:
     explicit PosixLoop(LoopHandler& h) : handler_(h) {
         int p[2];
+#if defined(__linux__)
+        if (::pipe2(p, O_CLOEXEC | O_NONBLOCK) == 0) {
+            wake_r_ = p[0];
+            wake_w_ = p[1];
+        }
+#else
         if (::pipe(p) == 0) {
             wake_r_ = p[0];
             wake_w_ = p[1];
@@ -92,6 +98,7 @@ public:
                 posix::set_nonblocking(fd);
             }
         }
+#endif
         buf_.resize(kReadSize);
     }
 
@@ -149,13 +156,19 @@ public:
         ::unlink(address.c_str());  // stale: its server is gone (it held the lock)
         if (const size_t slash = address.rfind('/'); slash != std::string::npos && slash > 0)
             sweep_dead_servers(address.substr(0, slash), lock_path);
+#if defined(__linux__)
+        int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
         int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+#endif
         if (fd < 0) {
             err = "socket: " + posix::errno_text(errno);
             release_lock();
             return false;
         }
+#if !defined(__linux__)
         posix::set_cloexec(fd);
+#endif
         if (::bind(fd, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0) {
             err = "cannot bind " + address + ": " + posix::errno_text(errno);
             ::close(fd);
@@ -221,7 +234,7 @@ public:
     }
 
     void wake() override {
-        if (!wake_pending_.exchange(true) && wake_w_ >= 0) {
+        if (wake_w_ >= 0) {
             char b = 1;
             ssize_t r = ::write(wake_w_, &b, 1);
             (void)r;
@@ -276,7 +289,6 @@ public:
         int r = ::poll(fds_.data(), nfds_t(fds_.size()), poll_timeout);
         if (r > 0) {
             if (fds_[0].revents) {
-                wake_pending_ = false;
                 char b[64];
                 while (::read(wake_r_, b, sizeof b) > 0) {
                 }
@@ -325,13 +337,23 @@ private:
 
     void accept_all() {
         for (;;) {
+#if defined(__linux__)
+            int fd = ::accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+#else
             int fd = ::accept(listen_fd_, nullptr, nullptr);
+#endif
             if (fd < 0) {
                 if (errno == EINTR) continue;
                 return;  // EAGAIN, or a transient error (EMFILE...): retry next turn
             }
+#if !defined(__linux__)
             posix::set_cloexec(fd);
-            if (!posix::peer_is_us(fd) || !posix::set_nonblocking(fd)) {
+            if (!posix::set_nonblocking(fd)) {
+                ::close(fd);
+                continue;
+            }
+#endif
+            if (!posix::peer_is_us(fd)) {
                 ::close(fd);
                 continue;
             }
