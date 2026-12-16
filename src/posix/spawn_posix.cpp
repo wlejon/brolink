@@ -95,15 +95,41 @@ class ChildStream final : public Stream {
 public:
     ChildStream(pid_t pid, int in_w, int out_r, int err_r) : pid_(pid), in_w_(in_w), out_r_(out_r), err_r_(err_r) {
         if (in_w_ >= 0) posix::set_nonblocking(in_w_);
+        if (err_r_ >= 0) posix::set_nonblocking(err_r_);
+        if (make_pipe(err_wake_)) {
+            posix::set_nonblocking(err_wake_[0]);
+            posix::set_nonblocking(err_wake_[1]);
+        }
         err_thread_ = std::thread([this] {
             char buf[4096];
             for (;;) {
-                ssize_t n = ::read(err_r_, buf, sizeof buf);
-                if (n < 0 && errno == EINTR) continue;
-                if (n <= 0) break;
-                std::lock_guard<std::mutex> lk(mu_);
-                stderr_.append(buf, size_t(n));
-                if (stderr_.size() > 8192) stderr_.erase(0, stderr_.size() - 8192);
+                pollfd pfds[2]{
+                    {err_r_, POLLIN, 0},
+                    {err_wake_[0], POLLIN, 0},
+                };
+                const nfds_t nfds = err_wake_[0] >= 0 ? 2 : 1;
+                int pr = ::poll(pfds, nfds, -1);
+                if (pr < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+                    for (int chunks = 0; chunks < 4; ++chunks) {
+                        ssize_t n = ::read(err_r_, buf, sizeof buf);
+                        if (n < 0 && errno == EINTR) continue;
+                        if (n > 0) {
+                            std::lock_guard<std::mutex> lk(mu_);
+                            stderr_.append(buf, size_t(n));
+                            if (stderr_.size() > 8192) stderr_.erase(0, stderr_.size() - 8192);
+                            continue;
+                        }
+                        if (n == 0) return;
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                        return;
+                    }
+                }
+                if (nfds == 2 && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR))) break;
+                if (pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) break;
             }
         });
     }
@@ -118,7 +144,16 @@ public:
                 wait_pid(pid_, std::chrono::milliseconds(2000), nullptr);
             }
         }
+        // Interrupt the stderr reader so grandchildren that inherited fd 2
+        // cannot deadlock teardown.
+        if (err_wake_[1] >= 0) {
+            char b = 1;
+            ssize_t r = ::write(err_wake_[1], &b, 1);
+            (void)r;
+        }
         if (err_thread_.joinable()) err_thread_.join();
+        if (err_wake_[0] >= 0) ::close(err_wake_[0]);
+        if (err_wake_[1] >= 0) ::close(err_wake_[1]);
         ::close(out_r_);
         ::close(err_r_);
     }
@@ -180,6 +215,7 @@ private:
     int in_w_;
     int out_r_;
     int err_r_;
+    int err_wake_[2]{-1, -1};
     std::thread err_thread_;
     mutable std::mutex mu_;
     std::mutex wmu_;

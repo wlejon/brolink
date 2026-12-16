@@ -75,7 +75,7 @@ public:
 
     void write(ConnId id, std::string_view data) override {
         Conn* c = find(id);
-        if (!c || c->dead || data.empty()) return;
+        if (!c || c->dead || c->close_requested || data.empty()) return;
         c->out.append(data.data(), data.size());
         if (!c->wr.pending) start_write(*c);
     }
@@ -90,8 +90,10 @@ public:
         Conn* c = find(id);
         if (!c || c->dead) return;
         if (flush_first && (c->wr.pending || !c->out.empty())) {
-            c->close_requested = true;
-            c->close_deadline = std::chrono::steady_clock::now() + kFlushTimeout;
+            if (!c->close_requested) {
+                c->close_requested = true;
+                c->close_deadline = std::chrono::steady_clock::now() + kFlushTimeout;
+            }
             return;
         }
         begin_close(*c, true);
@@ -103,7 +105,7 @@ public:
 
     void run_once(int timeout_ms) override {
         notify_closed();
-        poll(timeout_ms < 0 ? INFINITE : DWORD(timeout_ms));
+        poll(effective_timeout(timeout_ms));
         expire_flushes();
         notify_closed();
     }
@@ -290,6 +292,27 @@ private:
         c.inflight.clear();
         if (!c.out.empty()) start_write(c);
         else if (c.close_requested) begin_close(c, true);
+    }
+
+    DWORD effective_timeout(int timeout_ms) const {
+        DWORD wait = timeout_ms < 0 ? INFINITE : DWORD(timeout_ms);
+        if (wait == 0) return 0;
+        bool has_deadline = false;
+        std::chrono::steady_clock::time_point earliest{};
+        for (const auto& [id, c] : conns_) {
+            if (!c->dead && c->close_requested) {
+                if (!has_deadline || c->close_deadline < earliest) {
+                    earliest = c->close_deadline;
+                    has_deadline = true;
+                }
+            }
+        }
+        if (!has_deadline) return wait;
+        const auto now = std::chrono::steady_clock::now();
+        if (earliest <= now) return 0;
+        const auto rem = std::chrono::ceil<std::chrono::milliseconds>(earliest - now).count();
+        const DWORD rem_ms = rem >= static_cast<decltype(rem)>(INFINITE) ? INFINITE - 1 : DWORD(rem);
+        return (wait == INFINITE || rem_ms < wait) ? rem_ms : wait;
     }
 
     void expire_flushes() {
