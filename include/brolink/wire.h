@@ -63,13 +63,15 @@ public:
     void boolean(bool v) { u8(v ? 1 : 0); }
     void str(std::string_view s) {
         varint(s.size());
-        buf().append(s.data(), s.size());
+        if (!s.empty()) buf().append(s.data(), s.size());
     }
     void bytes(const uint8_t* p, size_t n) {
         varint(n);
-        buf().append(reinterpret_cast<const char*>(p), n);
+        if (n > 0 && p) buf().append(reinterpret_cast<const char*>(p), n);
     }
-    void raw(std::string_view s) { buf().append(s.data(), s.size()); }
+    void raw(std::string_view s) {
+        if (!s.empty()) buf().append(s.data(), s.size());
+    }
     void strings(const std::vector<std::string>& v) {
         varint(v.size());
         for (const std::string& s : v) str(s);
@@ -189,6 +191,7 @@ public:
     }
     std::vector<uint8_t> bytes() {
         std::string_view s = str_view();
+        if (s.empty()) return {};
         return std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(s.data()),
                                     reinterpret_cast<const uint8_t*>(s.data()) + s.size());
     }

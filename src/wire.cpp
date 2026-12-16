@@ -15,7 +15,7 @@ void frame_message(std::string& out, uint16_t type, std::string_view payload) {
     hdr[4] = char(type);
     hdr[5] = char(type >> 8);
     out.append(hdr, kHeaderBytes);
-    out.append(payload.data(), payload.size());
+    if (!payload.empty()) out.append(payload.data(), payload.size());
 }
 
 std::string make_message(uint16_t type, std::string_view payload) {
@@ -27,6 +27,10 @@ std::string make_message(uint16_t type, std::string_view payload) {
 
 void MessageSplitter::feed(const char* data, size_t n) {
     if (error_ || n == 0) return;
+    if (!data) {
+        error_ = true;
+        return;
+    }
     // Compact consumed bytes before growing.
     if (head_ > 0 && (head_ >= buf_.size() / 2 || head_ > (1u << 20))) {
         buf_.erase(0, head_);

@@ -117,8 +117,8 @@ public:
         release_lock();
         sockaddr_un sa{};
         sa.sun_family = AF_UNIX;
-        if (address.size() >= sizeof sa.sun_path) {
-            err = "socket path too long: " + address;
+        if (address.empty() || address.find('\0') != std::string::npos || address.size() >= sizeof sa.sun_path) {
+            err = "invalid or overlong socket path: " + address;
             return false;
         }
         std::memcpy(sa.sun_path, address.c_str(), address.size() + 1);
@@ -337,6 +337,7 @@ private:
 
     void accept_all() {
         for (;;) {
+            if (listen_fd_ < 0) return;
 #if defined(__linux__)
             int fd = ::accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
 #else
@@ -393,6 +394,7 @@ private:
                 begin_close(c);
                 return;
             }
+            if (r == 0) break;
             c.head += size_t(r);
         }
         if (c.head == c.out.size()) {

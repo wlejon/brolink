@@ -277,6 +277,77 @@ void symbolic_and_adversarial_verification() {
         lanes::Join j_out;
         CHECK(!j_out.read(r) || !r.done());
     }
+
+    // 5. Empty/null edge cases: Writer/Reader/MessageSplitter must not trigger null-ptr UB.
+    {
+        wire::Writer w;
+        w.str(std::string_view{});
+        w.raw(std::string_view{});
+        w.bytes(nullptr, 0);
+        wire::Reader r(w.data());
+        CHECK(r.str().empty());
+        CHECK(r.bytes().empty());
+        CHECK(r.done());
+
+        std::string empty_msg = wire::make_message(42, std::string_view{});
+        wire::MessageSplitter sp;
+        sp.feed(nullptr, 0);
+        CHECK(!sp.error());
+        sp.feed(empty_msg.data(), empty_msg.size());
+        wire::MessageSplitter::Message m;
+        CHECK(sp.next(m) && m.type == 42 && m.payload.empty());
+
+        wire::MessageSplitter bad_sp;
+        bad_sp.feed(nullptr, 4);
+        CHECK(bad_sp.error());
+    }
+
+    // 6. Deterministic fuzzing of wire::Reader and MessageSplitter on random/fragmented streams.
+    uint64_t rng = 0xfeedfacecafebeefULL;
+    auto next_u64 = [&]() -> uint64_t {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        return rng;
+    };
+    for (int iter = 0; iter < 4000; ++iter) {
+        const size_t len = static_cast<size_t>(next_u64() % 128);
+        std::string raw(len, '\0');
+        for (size_t i = 0; i < len; ++i) raw[i] = char(next_u64() & 0xFFu);
+
+        // Fuzz Reader primitives on arbitrary bytes.
+        {
+            wire::Reader r(raw);
+            for (int op = 0; op < 8 && r.ok(); ++op) {
+                switch (next_u64() % 9) {
+                    case 0: (void)r.u8(); break;
+                    case 1: (void)r.u16(); break;
+                    case 2: (void)r.u32(); break;
+                    case 3: (void)r.u64(); break;
+                    case 4: (void)r.varint(); break;
+                    case 5: (void)r.svarint(); break;
+                    case 6: (void)r.str(); break;
+                    case 7: (void)r.strings(); break;
+                    case 8: (void)r.pairs(); break;
+                }
+            }
+        }
+        // Fuzz MessageSplitter with random fragment sizes and tight max_message.
+        {
+            wire::MessageSplitter sp(64);
+            size_t pos = 0;
+            wire::MessageSplitter::Message m;
+            while (pos < raw.size() && !sp.error()) {
+                const size_t step = 1 + static_cast<size_t>(next_u64() % 16);
+                const size_t take = std::min(step, raw.size() - pos);
+                sp.feed(raw.data() + pos, take);
+                pos += take;
+                while (sp.next(m)) {
+                    CHECK(m.payload.size() + 2 <= sp.max_message());
+                }
+            }
+        }
+    }
 }
 
 }  // namespace

@@ -54,8 +54,13 @@ private:
         {
             std::lock_guard<std::mutex> lk(m_);
             if (found_ || failed_) return found_;
+            if (marker_.empty()) {
+                found_ = true;
+                return true;
+            }
         }
         char buf[4096];
+        const size_t keep_max = std::max<size_t>(65536, marker_.size());
         for (;;) {
             const size_t n = inner_->read(buf, sizeof buf);
             std::lock_guard<std::mutex> lk(m_);
@@ -71,7 +76,7 @@ private:
                 found_ = true;
                 return true;
             }
-            if (before_.size() > 65536) before_.erase(0, before_.size() - 65536);
+            if (before_.size() > keep_max) before_.erase(0, before_.size() - keep_max);
         }
     }
 
@@ -103,6 +108,7 @@ std::unique_ptr<Stream> await_ready(std::unique_ptr<Stream> inner, std::string m
 }
 
 void relay(std::shared_ptr<Stream> a, std::shared_ptr<Stream> b) {
+    if (!a || !b) return;
     // a -> b on its own thread (detached: a blocked read of `a`, say stdin,
     // must not hold up exit once the other side has gone).
     std::thread([a, b] {

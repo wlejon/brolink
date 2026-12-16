@@ -437,6 +437,49 @@ void proxy_failure() {
     if (!s) return;
     CHECK(!s->write("x"));
     CHECK(s->diagnostics().find("no server is listening") != std::string::npos);
+    // Null relay arguments must be a safe no-op.
+    relay(nullptr, nullptr);
+}
+
+void concurrent_close_stress(const std::string& address) {
+    check::phase("concurrent connect/write/shutdown/close stress");
+    std::string err;
+    bool in_use = false;
+    Server server(address);
+    CHECK_MSG(server.start(err, in_use), err);
+
+    // Reject empty or embedded-NUL socket addresses cleanly.
+    CHECK(connect_local("", &err) == nullptr);
+    CHECK(connect_local(std::string("/tmp/bad\0sock", 13), &err) == nullptr);
+
+    constexpr int kWorkers = 6;
+    std::vector<std::thread> threads;
+    threads.reserve(kWorkers);
+    for (int w = 0; w < kWorkers; ++w) {
+        threads.emplace_back([&, w] {
+            for (int iter = 0; iter < 12; ++iter) {
+                std::string cerr;
+                auto s = connect_local(address, &cerr);
+                if (!s) continue;
+                std::shared_ptr<Stream> shared(std::move(s));
+                // Race a writer thread and an asynchronous shutdown thread against a reader.
+                std::thread killer([shared, iter] {
+                    if ((iter & 1) != 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    shared->shutdown();
+                });
+                const std::string payload = wire::make_message(Data, "stress-" + std::to_string(w));
+                (void)shared->write(payload);
+                char buf[256];
+                (void)shared->read(buf, sizeof buf);
+                shared->shutdown();
+                killer.join();
+            }
+        });
+    }
+    for (auto& t : threads) t.join();
+    for (int i = 0; i < 100 && server.connections() != 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(server.connections() == 0);
 }
 
 int child(int argc, char** argv) {
@@ -596,5 +639,6 @@ int main(int argc, char** argv) {
     lanes_test(local_address("brolink-test", unique_name("lanes"), &err));
     children();
     proxy_failure();
+    concurrent_close_stress(local_address("brolink-test", unique_name("stress"), &err));
     return check::finish("test_link");
 }

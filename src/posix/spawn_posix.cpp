@@ -177,6 +177,7 @@ public:
                     data.remove_prefix(size_t(r));
                     continue;
                 }
+                if (r == 0) return false;
                 if (r < 0 && errno == EINTR) continue;
                 if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                     fd = in_w_;

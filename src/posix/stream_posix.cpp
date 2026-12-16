@@ -31,6 +31,7 @@ public:
                 if (errno == EINTR) continue;
                 return false;
             }
+            if (r == 0) return false;
             data.remove_prefix(size_t(r));
         }
         return true;
@@ -64,6 +65,7 @@ public:
                 if (errno == EINTR) continue;
                 return false;
             }
+            if (r == 0) return false;
             data.remove_prefix(size_t(r));
         }
         return true;
@@ -80,8 +82,8 @@ std::unique_ptr<Stream> connect_local(const std::string& address, std::string* e
     if (not_running) *not_running = false;
     sockaddr_un sa{};
     sa.sun_family = AF_UNIX;
-    if (address.size() >= sizeof sa.sun_path) {
-        if (err) *err = "socket path too long: " + address;
+    if (address.empty() || address.find('\0') != std::string::npos || address.size() >= sizeof sa.sun_path) {
+        if (err) *err = "invalid or overlong socket path: " + address;
         return nullptr;
     }
     std::memcpy(sa.sun_path, address.c_str(), address.size() + 1);
